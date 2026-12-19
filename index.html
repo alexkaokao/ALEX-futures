@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
 <link rel="icon" href="data:," />
-<title>期货看盘 · 主力合约工作台</title>
+<title>高翔期货看盘 · 买卖点评分</title>
+<meta name="description" content="高翔期货看盘：63个主力连续合约，当日/一周/一月/半年/一年买卖点评分，站稳100分，失效0分。">
 <style>
   :root{
     --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --text:#e6e9f0;
@@ -112,24 +113,10 @@
         <button type="button" class="btn" id="refreshBtn">↻ 刷新</button>
       </span>
     </header>
-    <div class="exportbar">
-      <span class="t">单文件版</span>
-      <span class="dim" style="font-size:13px">点右上角「下载 index.html」保存到桌面，上传到 GitHub 仓库并开启 Pages 即可公开访问；双击文件也能直接看盘。</span>
-      <details>
-        <summary>GitHub 上传步骤（照着点）</summary>
-        <ol>
-          <li>打开 github.com 登录你的账号，点右上角「+」→「New repository」新建仓库，名字随便起（如 futures），选 Public，点 Create。</li>
-          <li>在仓库页点「uploading an existing file」链接，把下载好的 index.html 拖进去，点 Commit changes。</li>
-          <li>点仓库上方 Settings → 左侧 Pages → Source 选 Deploy from a branch，Branch 选 main / (root)，点 Save。</li>
-          <li>等 1 分钟左右，Pages 页面会显示网址（形如 你的账号.github.io/futures/），打开就是这个看盘页。</li>
-          <li>自选、价格提醒、持仓记录、模拟盘和复盘笔记保存在打开页面的浏览器本地，换浏览器或清缓存会清空。</li>
-        </ol>
-      </details>
-    </div>
     <nav class="mtabs" aria-label="功能导航" id="mtabs"></nav>
     <div id="notice"></div>
     <div id="app"><p class="empty">正在拉取期货行情…</p></div>
-    <footer>行情为东方财富延迟行情与新浪期货主力连续合约公开数据，可能有延迟；涨跌以昨结算价为基准。策略、信号、买卖点评分与回测均为技术指标计算结果，不构成投资建议。期货交易风险高，请独立判断。</footer>
+    <footer>行情为东方财富延迟行情与新浪期货主力连续合约公开数据，实时源连不上时自动显示最近交易日收盘价，可能有延迟；涨跌以昨结算价为基准。策略、信号、买卖点评分与回测均为技术指标计算结果，不构成投资建议。期货交易风险高，请独立判断。</footer>
   </main>
 </div>
 <script>
@@ -253,18 +240,35 @@ function todayCst(){
 }
 
 /* ---------- 行情（东方财富延迟行情，浏览器可跨域） ---------- */
-var EM_HOSTS = ["push2delay.eastmoney.com", "82.push2.eastmoney.com"];
+var EM_HOSTS = ["push2delay.eastmoney.com", "82.push2.eastmoney.com", "push2.eastmoney.com", "1.push2.eastmoney.com"];
 var EM_UT = "ut=fa5fd1943c7b386f172d6893dbfba10b";
 function emNum(v){ return (typeof v === "number" && isFinite(v)) ? v : null; }
+var emJsonpSeq = 0;
+function emJsonp(url){
+  return new Promise(function(resolve, reject){
+    var cb = "cb_em_" + (++emJsonpSeq);
+    var script = document.createElement("script");
+    var done = false;
+    var timer = setTimeout(function(){ finish(new Error("行情源超时")); }, 12000);
+    function finish(err, data){
+      if(done) return; done = true;
+      clearTimeout(timer);
+      if(script.parentNode) script.parentNode.removeChild(script);
+      try{ delete window[cb]; }catch(e){ window[cb] = undefined; }
+      if(err) reject(err); else resolve(data);
+    }
+    window[cb] = function(data){ finish(null, data); };
+    script.onerror = function(){ finish(new Error("行情源连接失败")); };
+    script.src = url + "&cb=" + cb;
+    document.head.appendChild(script);
+  });
+}
 function fetchQuotesFrom(host){
   var secids = CATALOG.map(function(c){return c.market+"."+c.code;}).join(",");
   var url = "https://" + host + "/api/qt/ulist.np/get?" + EM_UT +
     "&fltt=2&invt=2&secids=" + secids +
     "&fields=f12,f13,f2,f3,f4,f5,f15,f16,f17,f28,f31,f32";
-  return fetch(url).then(function(r){
-    if(!r.ok) throw new Error("行情源返回 " + r.status);
-    return r.json();
-  }).then(function(j){
+  return emJsonp(url).then(function(j){
     var diff = (j && j.data && j.data.diff) || [];
     if(!diff.length) throw new Error("行情源未返回数据");
     var out = [];
@@ -289,9 +293,32 @@ function fetchQuotesFrom(host){
   });
 }
 function fetchQuotes(){
-  return fetchQuotesFrom(EM_HOSTS[0]).catch(function(){
-    return fetchQuotesFrom(EM_HOSTS[1]);
+  var chain = Promise.reject(new Error("行情源无数据"));
+  EM_HOSTS.forEach(function(host){
+    chain = chain.catch(function(){ return fetchQuotesFrom(host); });
   });
+  return chain;
+}
+/* 行情源全挂时的兜底：用新浪日K最后一根收盘价拼行情，休市/周末也能看评分与模拟盘 */
+function fallbackQuotesFromBars(){
+  var out = [];
+  CATALOG.forEach(function(meta){
+    var bars = state.barsCache[meta.symbol];
+    if(!bars || bars.length < 2) return;
+    var last = bars[bars.length-1], prev = bars[bars.length-2];
+    out.push({
+      symbol:meta.symbol, name:meta.name, category:meta.category, exchange:meta.exchange,
+      decimals:meta.decimals, multiplier:meta.multiplier,
+      last:last.c, change:last.c-prev.c,
+      changePct:prev.c ? (last.c-prev.c)/prev.c*100 : null,
+      open:last.o, high:last.h, low:last.l, prevSettle:prev.c,
+      bid:null, ask:null, volume:last.v||null,
+      openInterest:last.p||null,
+      favorite:store.favorites.indexOf(meta.symbol) >= 0,
+      fallback:true, fallbackDate:last.d
+    });
+  });
+  return out;
 }
 
 /* ---------- K线（新浪期货 JSONP，脚本标签跨域） ---------- */
@@ -998,10 +1025,12 @@ function renderScore(){
     HORIZON_KEYS.map(function(k){return '<th>'+labels[k]+'</th>';}).join("")+
     '</tr></thead><tbody>'+
     rows.map(function(ind){
-      var q=state.quoteMap[ind.symbol]; if(!q)return "";
-      return '<tr data-select="'+q.symbol+'"><td class="l">'+esc(q.name)+
-        ' <span class="dim num">'+q.symbol+'</span></td>'+
-        '<td class="num '+dirCls(q.changePct)+'">'+fmtPrice(q.last,q.decimals)+'</td>'+
+      var q=state.quoteMap[ind.symbol], meta=BY_SYMBOL[ind.symbol];
+      var nm=q?q.name:(meta?meta.name:ind.symbol), dec=q?q.decimals:(meta?meta.decimals:2);
+      var px=q?q.last:ind.close, pct=q?q.changePct:null;
+      return '<tr data-select="'+ind.symbol+'"><td class="l">'+esc(nm)+
+        ' <span class="dim num">'+ind.symbol+'</span></td>'+
+        '<td class="num '+dirCls(pct)+'">'+fmtPrice(px,dec)+'</td>'+
         HORIZON_KEYS.map(function(k){return scoreCell(horizonOf(ind,k));}).join("")+'</tr>';
     }).join("")+'</tbody></table></div>'+
     '<p class="dim" style="font-size:12px;margin-top:10px">周期均线：当日 MA5、一周 MA10、一月 MA20、半年 MA60、一年 MA120。'+
@@ -1427,7 +1456,7 @@ function paperTrade(symbol,action,direction,lots){
 
 /* ---------- 导航与主渲染 ---------- */
 function renderNav(){
-  var html='<p class="brand">期货工作台</p>'+MODULES.map(function(m){
+  var html='<p class="brand">高翔期货看盘</p>'+MODULES.map(function(m){
     return '<button type="button" data-module="'+m[0]+'"'+
       (state.module===m[0]?' class="active" aria-current="page"':'')+'>'+m[1]+'</button>';
   }).join("")+'<p class="foot">数据源：东方财富延迟行情<br>新浪期货K线<br>主力连续合约</p>';
@@ -1439,7 +1468,8 @@ function renderNav(){
 }
 function renderNotice(){
   var el=document.getElementById("notice"), msgs=[];
-  if(state.quotesError)msgs.push("行情刷新失败，显示最近数据（"+esc(state.quotesError)+"）");
+  if(state.quotes.length&&state.quotes[0].fallback)msgs.push("实时行情源暂时连不上，当前显示最近一个交易日收盘价（"+esc(state.quotes[0].fallbackDate||"")+"），评分与模拟盘不受影响；行情恢复后自动切回实时。");
+  else if(state.quotesError&&state.quotes.length)msgs.push("行情刷新失败，显示最近数据（"+esc(state.quotesError)+"）");
   if(state.indProgress>=0&&state.indProgress<100&&
      ["quotes","watch"].indexOf(state.module)<0)
     msgs.push('正在计算全部品种日K指标（策略/因子/信号/买卖点等模块），首次约需半分钟… '+state.indProgress+
@@ -1451,16 +1481,19 @@ function renderStamp(){
   var indDate=(state.indicators[0]||{}).date;
   var t=state.fetchedAt?state.fetchedAt.toTimeString().slice(0,8):"";
   document.getElementById("dataStamp").textContent=state.quotes.length
-    ?((indDate?"日K日期 "+indDate+" · ":"")+"行情更新于 "+t)
+    ?(state.quotes[0].fallback
+      ?("收盘价模式 · 日K日期 "+(state.quotes[0].fallbackDate||indDate||""))
+      :((indDate?"日K日期 "+indDate+" · ":"")+"行情更新于 "+t))
     :"加载行情中…";
 }
 function render(){
   renderNav(); renderNotice(); renderStamp();
   var app=document.getElementById("app");
-  if(!state.quotes.length){
+  if(!state.quotes.length && ["paper","score","backtest","review"].indexOf(state.module)<0){
     app.innerHTML=state.quotesError
-      ?'<div class="empty"><p>行情源暂时无数据：'+esc(state.quotesError)+'</p>'+
-       '<button type="button" class="btn primary" id="retryBtn">重试</button></div>'
+      ?'<div class="empty"><p>实时行情暂时拉不到（'+esc(state.quotesError)+'），日K指标算完会自动用最近收盘价显示。</p>'+
+       '<p class="dim" style="font-size:13px">买卖点评分、模拟盘、回测现在就能点开看，不用等行情。</p>'+
+       '<button type="button" class="btn primary" id="retryBtn">重试行情</button></div>'
       :'<p class="empty">正在拉取期货行情…</p>';
     return;
   }
@@ -1550,6 +1583,10 @@ function loadIndicators(){
       if(q&&ind.openInterest)q.openInterest=ind.openInterest;
     });
     state.indProgress=100; state.indError=null;
+    if(!state.quotes.length){
+      var fb = fallbackQuotesFromBars();
+      if(fb.length) applyQuotes(fb);
+    }
     render();
   }).catch(function(e){
     state.indProgress=-1;
@@ -1701,7 +1738,7 @@ window.addEventListener("resize",function(){
 
 /* ---------- 启动 ---------- */
 render();
-refreshQuotes(false).then(function(){loadIndicators();});
+refreshQuotes(false); loadIndicators();
 setInterval(function(){refreshQuotes(false);},20000);
 </script>
 </body>
