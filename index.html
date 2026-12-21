@@ -1530,6 +1530,12 @@ function paperBlockReason(){
   if(quoteStale()) return "行情已过期，模拟下单已暂停，等刷新成功再下单";
   return null;
 }
+function paperSubmitLabel(){
+  if(paperBlockReason()) return "行情过期·暂停下单";
+  if(state.quotes.length&&state.quotes[0].fallback) return "按收盘价成交（非实时）";
+  if(!inTradingSession()) return "按最新价成交（休市·非实时）";
+  return "按最新价成交";
+}
 function paperRuleText(symbol){
   var meta=BY_SYMBOL[symbol], q=state.quoteMap[symbol];
   if(!meta) return "";
@@ -1553,7 +1559,7 @@ function renderPaper(){
     '<select id="paperSlip" aria-label="模拟滑点"><option value="0">滑点 0</option>'+
     '<option value="2">滑点 0.02%</option><option value="5">滑点 0.05%</option></select>'+
     '<button type="submit" class="btn primary" id="paperSubmit"'+(paperBlockReason()?' disabled':'')+'>'+
-    (paperBlockReason()?"行情过期·暂停下单":(state.quotes.length&&state.quotes[0].fallback?"按收盘价成交（非实时）":"按最新价成交"))+'</button>'+
+    paperSubmitLabel()+'</button>'+
     '<span class="dim" id="paperMsg" style="font-size:13px">'+esc(paperBlockReason()||"")+'</span></form>'+
     '<p class="dim" id="paperRule" style="font-size:12px;margin:8px 0 0">'+esc(paperRuleText(state.selected))+'</p>';
   var posList=paper.positions.length?paper.positions.map(function(p){
@@ -1978,8 +1984,7 @@ setInterval(function(){
   if(ps){
     var blocked=paperBlockReason();
     ps.disabled=!!blocked;
-    ps.textContent=blocked?"行情过期·暂停下单":
-      (state.quotes.length&&state.quotes[0].fallback?"按收盘价成交（非实时）":"按最新价成交");
+    ps.textContent=paperSubmitLabel();
     var pm=document.getElementById("paperMsg");
     if(pm&&blocked)pm.textContent=blocked;
   }
