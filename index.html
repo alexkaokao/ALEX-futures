@@ -216,13 +216,13 @@ if (!store.paper || typeof store.paper.balance !== "number")
 var state = {
   module:"board", selected:"RB", quotes:[], quoteMap:{}, indicators:[], indMap:{},
   barsCache:{}, indProgress:-1, indError:null, quotesError:null, fetchedAt:null,
-  quoteFailures:0, quoteInFlight:false, lastQuoteOkAt:null, nextRetryAt:null,
+  quoteFailures:0, quoteInFlight:false, lastQuoteOkAt:null, nextRetryAt:null, recoveredAt:null,
   quoteMissing:[], indMissing:[],
   table:{category:"全部", search:"", sort:"default"},
   watchTable:{category:"自选", search:"", sort:"default"},
   strategyId:"trend-long", factorKey:"mom20", signalSide:"全部",
   detailPeriod:"day", detailBars:null, detailLoading:false,
-  backtest:{symbol:"RB", strategy:"ma-cross", range:250, costBps:3, result:null, loading:false},
+  backtest:{symbol:"RB", strategy:"ma-cross", range:250, costBps:3, exec:"next-open", result:null, loading:false},
   scoreHorizon:"month"
 };
 
@@ -256,6 +256,13 @@ function fmtCstTime(ts){
   var c=cstDate(ts); function p(n){return (n<10?"0":"")+n;}
   return p(c.getHours())+":"+p(c.getMinutes())+":"+p(c.getSeconds());
 }
+/* 存的是ISO(UTC)，显示必须换北京时间，否则提醒/成交时间差8小时 */
+function fmtCstDateTime(iso){
+  var t=Date.parse(iso||"");
+  if(!isFinite(t)) return String(iso||"").slice(0,16).replace("T"," ");
+  var c=cstDate(t); function p(n){return (n<10?"0":"")+n;}
+  return c.getFullYear()+"-"+p(c.getMonth()+1)+"-"+p(c.getDate())+" "+p(c.getHours())+":"+p(c.getMinutes());
+}
 function sessionLabel(ts){
   var cst=cstDate(ts), day=cst.getDay(), mins=cst.getHours()*60+cst.getMinutes();
   /* 夜盘21:00-次日02:30，周五夜盘延续到周六凌晨；周六晚/周日晚无夜盘 */
@@ -278,6 +285,12 @@ function todayCst(){
 
 /* ---------- 行情（东方财富延迟行情，浏览器可跨域） ---------- */
 var EM_HOSTS = ["push2delay.eastmoney.com", "82.push2.eastmoney.com", "push2.eastmoney.com", "1.push2.eastmoney.com"];
+var lastGoodHost = null;
+/* 上次成功的host排第一，其余保持原序；纯函数可单测 */
+function hostOrder(hosts, lastGood){
+  if(!lastGood || hosts.indexOf(lastGood)<0) return hosts.slice();
+  return [lastGood].concat(hosts.filter(function(h){return h!==lastGood;}));
+}
 var EM_UT = "ut=fa5fd1943c7b386f172d6893dbfba10b";
 function emNum(v){ return (typeof v === "number" && isFinite(v)) ? v : null; }
 var emJsonpSeq = 0;
@@ -286,7 +299,7 @@ function emJsonp(url){
     var cb = "cb_em_" + (++emJsonpSeq);
     var script = document.createElement("script");
     var done = false;
-    var timer = setTimeout(function(){ finish(new Error("行情源超时")); }, 12000);
+    var timer = setTimeout(function(){ finish(new Error("行情源超时")); }, 8000);
     function finish(err, data){
       if(done) return; done = true;
       clearTimeout(timer);
@@ -335,8 +348,10 @@ function fetchQuotesFrom(host){
 }
 function fetchQuotes(){
   var chain = Promise.reject(new Error("行情源无数据"));
-  EM_HOSTS.forEach(function(host){
-    chain = chain.catch(function(){ return fetchQuotesFrom(host); });
+  hostOrder(EM_HOSTS, lastGoodHost).forEach(function(host){
+    chain = chain.catch(function(){
+      return fetchQuotesFrom(host).then(function(quotes){ lastGoodHost = host; return quotes; });
+    });
   });
   return chain;
 }
@@ -602,8 +617,20 @@ var STRATEGIES = [
 /* ---------- 回测 ---------- */
 /* 成本口径：单边成本估算 costBps（1bp=0.01%，手续费+滑点粗估，各品种实际费率不同）；
    换仓按换手扣：开/平扣1份、多空反手扣2份；已平仓单笔收益扣双边成本，胜率按扣后算。
-   信号与成交同按当日收盘价，偏乐观（实盘信号收盘后才确认），页面明示，不冒充实盘。 */
-function runBacktest(bars, strategy, costBps){
+   成交口径可选：次日开盘（默认，信号收盘确认后次日开盘成交）或同日收盘（偏乐观），页面明示，不冒充实盘。 */
+/* 基差席：隔夜跳空统计，只标注不改收益；主力连续含换月跳空，大跳空可能含换月成分，不冒充纯行情波动 */
+function gapStats(bars){
+  var count=0, maxGap=0, maxDate="";
+  for(var i=1;i<bars.length;i++){
+    var prev=bars[i-1].c, o=bars[i].o;
+    if(!(prev>0&&o>0)) continue;
+    var g=(o-prev)/prev*100;
+    if(Math.abs(g)>=2) count++;
+    if(Math.abs(g)>Math.abs(maxGap)){ maxGap=g; maxDate=bars[i].d; }
+  }
+  return {count:count, maxGapPct:maxGap, maxDate:maxDate};
+}
+function runBacktest(bars, strategy, costBps, execMode){
   var costRate=(costBps||0)/10000;
   var closes=bars.map(function(b){return b.c;});
   var maFast=smaSeries(closes,5), maSlow=smaSeries(closes,20);
@@ -640,28 +667,47 @@ function runBacktest(bars, strategy, costBps){
   }
   var equity=100, peak=100, maxDd=0, position=0, entryPrice=0, entryDate="", wins=0, turnover=0;
   var equityCurve=[], tradeList=[];
-  bars.forEach(function(bar,i){
+  var signals=bars.map(function(_,i){ desiredCache=desired(i); return desiredCache; });
+  function markEquity(bar){
+    peak=Math.max(peak,equity);
+    maxDd=Math.max(maxDd,peak>0?((peak-equity)/peak)*100:0);
+    equityCurve.push({d:bar.d,v:equity});
+  }
+  function applyTrade(target,px,date){
+    turnover+=Math.abs(target-position);
+    equity*=1-Math.abs(target-position)*costRate;
+    if(position!==0){
+      var retPct=(entryPrice!==0?((px-entryPrice)/entryPrice)*100*position:0)-2*costRate*100;
+      if(retPct>0)wins++;
+      tradeList.push({openDate:entryDate,closeDate:date,
+        direction:position>0?"多":"空",openPrice:entryPrice,closePrice:px,returnPct:retPct});
+    }
+    position=target; entryPrice=px; entryDate=date;
+  }
+  if(execMode==="next-open"){
+    /* 信号当日收盘确认、次日开盘成交：隔夜段按旧仓位计到开盘，成交后按新仓位计开盘到收盘 */
+    bars.forEach(function(bar,i){
+      if(i>0){
+        var prevC=closes[i-1];
+        var openPx=(typeof bar.o==="number"&&bar.o>0)?bar.o:prevC;
+        if(position!==0&&prevC!==0) equity*=1+position*(openPx-prevC)/prevC;
+        if(signals[i-1]!==position) applyTrade(signals[i-1],openPx,bar.d);
+        if(position!==0&&openPx!==0) equity*=1+position*(bar.c-openPx)/openPx;
+      }
+      markEquity(bar);
+    });
+  }else bars.forEach(function(bar,i){
     if(i>0&&position!==0){
       var prev=closes[i-1];
       equity*=1+position*(prev!==0?(bar.c-prev)/prev:0);
     }
-    peak=Math.max(peak,equity);
-    maxDd=Math.max(maxDd,peak>0?((peak-equity)/peak)*100:0);
-    equityCurve.push({d:bar.d,v:equity});
-    desiredCache=desired(i);
+    markEquity(bar);
+    desiredCache=signals[i];
     if(desiredCache!==position){
-      turnover+=Math.abs(desiredCache-position);
-      equity*=1-Math.abs(desiredCache-position)*costRate;
+      applyTrade(desiredCache,bar.c,bar.d);
       if(equityCurve.length)equityCurve[equityCurve.length-1].v=equity;
       peak=Math.max(peak,equity);
       maxDd=Math.max(maxDd,peak>0?((peak-equity)/peak)*100:0);
-      if(position!==0){
-        var retPct=(entryPrice!==0?((bar.c-entryPrice)/entryPrice)*100*position:0)-2*costRate*100;
-        if(retPct>0)wins++;
-        tradeList.push({openDate:entryDate,closeDate:bar.d,
-          direction:position>0?"多":"空",openPrice:entryPrice,closePrice:bar.c,returnPct:retPct});
-      }
-      position=desiredCache; entryPrice=bar.c; entryDate=bar.d;
     }
   });
   var grossWin=0,grossLoss=0,retSum=0;
@@ -674,7 +720,7 @@ function runBacktest(bars, strategy, costBps){
     trades:tradeList.length,maxDrawdownPct:maxDd,
     avgReturnPct:tradeList.length?retSum/tradeList.length:null,
     profitFactor:grossLoss>0?grossWin/grossLoss:null,
-    costBps:costBps||0,turnover:turnover,openPosition:position,
+    costBps:costBps||0,execMode:execMode==="next-open"?"next-open":"same-close",turnover:turnover,openPosition:position,gaps:gapStats(bars),
     bars:bars.length,
     startDate:bars.length?bars[0].d:"",endDate:bars.length?bars[bars.length-1].d:"",
     tradeList:tradeList.slice(-30).reverse()};
@@ -992,10 +1038,28 @@ function renderEnv(){
     '<p class="dim" style="font-size:12px">环境判断只看当日涨跌广度与板块均值，趋势方向请结合买卖点评分与合约指标。</p>';
   return section("市场环境","",body);
 }
+/* 验真席：行情自洽检查，只标注待核、不改价不拦截；硬不一致才报，容差防误报 */
+function quoteSanity(q){
+  var issues=[];
+  if(!q||!(q.last>0)) issues.push("最新价异常");
+  if(q&&q.high>0&&q.low>0&&q.high<q.low) issues.push("日高低于日低");
+  if(q&&q.last>0&&q.high>0&&q.last>q.high*1.001) issues.push("最新价高于日高");
+  if(q&&q.last>0&&q.low>0&&q.last<q.low*0.999) issues.push("最新价低于日低");
+  if(q&&q.bid>0&&q.ask>0&&q.bid>q.ask) issues.push("买价高于卖价");
+  if(q&&q.last>0&&q.prevSettle>0&&q.changePct!==null&&q.changePct!==undefined){
+    var calc=(q.last-q.prevSettle)/q.prevSettle*100;
+    if(Math.abs(calc-q.changePct)>0.6) issues.push("涨跌幅与昨结算对不上");
+  }
+  if(q&&q.changePct!==null&&q.changePct!==undefined&&Math.abs(q.changePct)>20)
+    issues.push("涨跌幅超20%待核");
+  return issues;
+}
 function renderAnomaly(){
   var rows=[];
   state.quotes.forEach(function(q){
     var ind=state.indMap[q.symbol], reasons=[];
+    var sanity=quoteSanity(q);
+    if(sanity.length) reasons.push("数据待核："+sanity.join("、"));
     if(q.changePct!==null&&Math.abs(q.changePct)>=2) reasons.push("涨跌 "+fmtPct(q.changePct));
     if(ind){
       if(ind.volRatio!==null&&ind.volRatio>=1.8) reasons.push("放量 "+ind.volRatio.toFixed(1)+"倍");
@@ -1004,12 +1068,13 @@ function renderAnomaly(){
       if(ind.oiChangePct!==null&&Math.abs(ind.oiChangePct)>=3)
         reasons.push("持仓"+(ind.oiChangePct>0?"增":"减")+" "+fmtPct(ind.oiChangePct));
     }
-    if(reasons.length) rows.push({q:q,reasons:reasons});
+    if(reasons.length) rows.push({q:q,reasons:reasons,sanity:sanity.length>0});
   });
-  rows.sort(function(a,b){return Math.abs(b.q.changePct||0)-Math.abs(a.q.changePct||0);});
+  rows.sort(function(a,b){return (b.sanity-a.sanity)||(Math.abs(b.q.changePct||0)-Math.abs(a.q.changePct||0));});
   var body=rows.length?rows.map(function(r){return chip(r.q,r.reasons.join(" · "));}).join("")
-    :'<p class="empty">当前无明显异动（涨跌≥2%、放量≥1.8倍、突破20日高低、持仓变化≥3%）</p>';
-  return section("异动监控",rows.length+" 个品种异动",body);
+    :'<p class="empty">当前无明显异动（涨跌≥2%、放量≥1.8倍、突破20日高低、持仓变化≥3%、行情自洽检查无待核项）</p>';
+  var fbAnom = state.quotes.length&&state.quotes[0].fallback;
+  return section("异动监控",(fbAnom?("收盘价口径（日K日期 "+(state.quotes[0].fallbackDate||"")+"，非实时）· "):"")+rows.length+" 个品种异动",body);
 }
 
 /* ---------- 复盘 ---------- */
@@ -1227,7 +1292,7 @@ function renderDetail(){
     '" aria-label="'+(q.favorite?"取消自选":"加入自选")+esc(q.name)+'">'+(q.favorite?"★":"☆")+'</button>'+
     '<span class="dim">'+esc(q.category)+" · "+esc(q.exchange)+" · 主力连续</span></div>";
   var stats='<div class="grid g4">'+
-    stat("最新价",fmtPrice(q.last,q.decimals),fmtSigned(q.change,q.decimals)+" · "+fmtPct(q.changePct),dirCls(q.change))+
+    stat(q.fallback?"收盘价（非实时）":"最新价",fmtPrice(q.last,q.decimals),fmtSigned(q.change,q.decimals)+" · "+fmtPct(q.changePct),dirCls(q.change))+
     stat("今开 / 最高 / 最低",
       fmtPrice(q.open,q.decimals)+" / "+fmtPrice(q.high,q.decimals)+" / "+fmtPrice(q.low,q.decimals),
       "昨结算 "+fmtPrice(q.prevSettle,q.decimals))+
@@ -1364,6 +1429,10 @@ function renderBacktest(){
     [[0,"单边成本 0"],[1,"单边成本 0.01%"],[3,"单边成本 0.03%"],[5,"单边成本 0.05%"]]
       .map(function(o){return '<option value="'+o[0]+'"'+(bt.costBps===o[0]?" selected":"")+'>'+o[1]+'</option>';}).join("")+
     '</select>'+
+    '<select id="btExec" aria-label="回测成交口径">'+
+    [["next-open","成交：次日开盘"],["same-close","成交：同日收盘（偏乐观）"]]
+      .map(function(o){return '<option value="'+o[0]+'"'+(bt.exec===o[0]?" selected":"")+'>'+o[1]+'</option>';}).join("")+
+    '</select>'+
     '<button type="button" class="btn primary" id="btRun"'+(bt.loading?" disabled":"")+'>'+
     (bt.loading?"回测中…":"开始回测")+'</button></div>';
   var body=form;
@@ -1391,10 +1460,11 @@ function renderBacktest(){
   }
   var costTxt=bt.costBps?("单边成本估算 "+(bt.costBps/100).toFixed(2)+"%（手续费+滑点粗估，各品种实际费率不同；换仓按换手扣、反手扣双份）"):"未计手续费与滑点（选单边成本可看扣成本后结果）";
   body+='<p class="dim" style="font-size:12px;margin-top:10px">口径：主力连续合约含换月跳空；多空双向、无杠杆、价格涨跌幅口径；'+costTxt+
-    '；信号与成交同按当日收盘价，偏乐观（实盘信号收盘后才确认、成交价会有出入）；期末未平仓只扣了开仓成本。'+
+    (bt.exec==="next-open"?'；信号当日收盘确认、次日开盘成交（隔夜跳空按旧仓位计）；期末未平仓只扣了开仓成本。':'；信号与成交同按当日收盘价，偏乐观（实盘信号收盘后才确认、成交价会有出入）；期末未平仓只扣了开仓成本。')+
+    (bt.result&&bt.result.gaps?("区间内隔夜跳空≥2%共 "+bt.result.gaps.count+" 次，最大 "+fmtPct(bt.result.gaps.maxGapPct)+(bt.result.gaps.maxDate?"（"+bt.result.gaps.maxDate+"）":"")+"；主力连续大跳空可能含换月成分，收益含此影响、非纯信号本事。"):"")+
     (bt.result&&bt.result.trades<10?"本结果交易笔数少于10笔，胜率与盈亏比参考价值低。":"")+
     '仅供策略验证参考，不代表实盘结果。</p>';
-  return section("策略回测","日K · 多空双向 · "+(bt.costBps?"含单边成本估算 "+(bt.costBps/100).toFixed(2)+"%":"未计手续费滑点"),body);
+  return section("策略回测","日K · 多空双向 · "+(bt.exec==="next-open"?"次日开盘成交":"同日收盘成交（偏乐观）")+" · "+(bt.costBps?"含单边成本估算 "+(bt.costBps/100).toFixed(2)+"%":"未计手续费滑点"),body);
 }
 function drawEquity(){
   var canvas=document.getElementById("equityCanvas");
@@ -1430,7 +1500,7 @@ function runBacktestUI(){
   var bt=state.backtest;
   bt.loading=true; render();
   dailyBars(bt.symbol).then(function(bars){
-    bt.result=runBacktest(bars.slice(-bt.range),bt.strategy,bt.costBps);
+    bt.result=runBacktest(bars.slice(-bt.range),bt.strategy,bt.costBps,bt.exec);
     bt.loading=false; render();
   }).catch(function(){
     bt.loading=false; bt.result=null; render();
@@ -1439,6 +1509,7 @@ function runBacktestUI(){
 
 /* ---------- 监控中心（价格提醒） ---------- */
 function checkAlerts(){
+  if(state.quotes.length&&state.quotes[0].fallback&&(state.quotes[0].fallbackDate||"")<todayCst()) return;
   var changed=false;
   store.alerts.forEach(function(a){
     if(a.triggeredAt)return;
@@ -1462,11 +1533,12 @@ function renderAlerts(){
       '<div class="note">'+(a.condition==="above"?"涨到 ≥ ":"跌到 ≤ ")+
       fmtPrice(a.price,meta?meta.decimals:2)+
       (q?" · 现价 "+fmtPrice(q.last,q.decimals):"")+
-      (a.triggeredAt?' · <span class="up">已触发 '+a.triggeredAt.slice(0,16).replace("T"," ")+'</span>':" · 监控中")+
+      (a.triggeredAt?' · <span class="up">已触发 '+fmtCstDateTime(a.triggeredAt)+'</span>':" · 监控中")+
       '</div></span>'+
       '<button type="button" class="del" data-del-alert="'+a.id+'" aria-label="删除提醒">✕</button></div>';
   }).join(""):'<p class="empty">暂无提醒，添加一个价格提醒开始监控</p>';
-  return section("监控中心 · 价格提醒","行情刷新时自动检查 · 存本浏览器",form+list);
+  var fbAlert = state.quotes.length&&state.quotes[0].fallback&&(state.quotes[0].fallbackDate||"")<todayCst();
+  return section("监控中心 · 价格提醒",(fbAlert?"当前为旧收盘价，提醒暂停触发，等实时恢复 · ":"行情刷新时自动检查 · ")+"存本浏览器",form+list);
 }
 
 /* ---------- 持仓提醒 ---------- */
@@ -1578,7 +1650,7 @@ function renderPaper(){
     '<th>动作</th><th>方向</th><th>手数</th><th>价格</th><th>盈亏</th></tr></thead><tbody>'+
     trades.map(function(t){
       var meta=BY_SYMBOL[t.symbol];
-      return '<tr><td class="l num">'+String(t.createdAt||"").slice(0,16).replace("T"," ")+'</td>'+
+      return '<tr><td class="l num">'+fmtCstDateTime(t.createdAt)+'</td>'+
         '<td class="l">'+esc(meta?meta.name:t.symbol)+'</td>'+
         '<td>'+(t.action==="open"?"开仓":"平仓")+'</td><td>'+sideTag(t.direction==="long"?"多":"空")+'</td>'+
         '<td class="num">'+t.lots+'</td>'+
@@ -1662,7 +1734,11 @@ function renderNotice(){
   var el=document.getElementById("notice"), msgs=[], warn="";
   if(state.quotes.length&&state.quotes[0].fallback){
     var fbDate=state.quotes[0].fallbackDate||"";
-    var fbText="当前显示收盘价（日K日期 "+esc(fbDate)+"），不是实时价，下单前请核对；行情恢复后自动切回实时。";
+    var retryInFb = state.nextRetryAt ? Math.max(0,Math.round((state.nextRetryAt-Date.now())/1000)) : null;
+    var fbText="当前显示收盘价（日K日期 "+esc(fbDate)+"），不是实时价，下单前请核对；行情恢复后自动切回实时。"+
+      (state.quoteFailures?"已连续失败 "+state.quoteFailures+" 次":"")+
+      (retryInFb!==null?"，约 "+retryInFb+" 秒后自动重试":"")+
+      (state.quotesError?"（最近错误："+esc(state.quotesError)+"）":"")+"。";
     if(inTradingSession()&&fbDate&&fbDate<todayCst()) warn="⚠ 交易时段内实时行情源暂时连不上，"+fbText;
     else msgs.push("实时行情源暂时连不上，"+fbText);
   }
@@ -1674,6 +1750,10 @@ function renderNotice(){
       (retryIn!==null ? "，约 "+retryIn+" 秒后自动重试" : "")+
       "。当前价格可能是旧价，下单前请核对。";
   }
+  if(state.recoveredAt && Date.now()-state.recoveredAt<5*60000 &&
+     state.quotes.length && !state.quotes[0].fallback)
+    msgs.push("✅ 实时行情已恢复（北京时间 "+fmtCstTime(state.recoveredAt)+
+      "），当前为实时价；价格提醒与模拟下单已恢复，恢复瞬间触发的提醒按恢复时价格记。");
   if(state.quoteMissing.length && state.quotes.length)
     msgs.push("本轮行情未返回 "+state.quoteMissing.length+" 个品种："+
       esc(state.quoteMissing.join("、"))+"（已跳过，下轮刷新自动重试）");
@@ -1690,7 +1770,7 @@ function renderStamp(){
   var t=state.fetchedAt?fmtCstTime(state.fetchedAt.getTime()):"";
   document.getElementById("dataStamp").textContent=state.quotes.length
     ?(state.quotes[0].fallback
-      ?("收盘价模式 · 日K日期 "+(state.quotes[0].fallbackDate||indDate||""))
+      ?("收盘价模式 · 日K日期 "+(state.quotes[0].fallbackDate||indDate||"")+" · 当前北京时间 "+fmtCstTime(Date.now()))
       :((indDate?"日K日期 "+indDate+(inTradingSession()&&indDate<todayCst()?"（非今日）":"")+" · ":"")+"行情更新于北京时间 "+t+
         (quoteStale() ? " · ⚠已过期 "+fmtAge(quoteAgeSec()) : "")))
     :"加载行情中…";
@@ -1751,6 +1831,9 @@ function toggleFavorite(symbol){
 
 /* ---------- 数据刷新 ---------- */
 function applyQuotes(quotes){
+  var wasFallback = state.quotes.length && state.quotes[0].fallback;
+  var nowFallback = quotes.length && quotes[0].fallback;
+  if(wasFallback && !nowFallback) state.recoveredAt = Date.now();
   state.quotes=quotes;
   state.quoteMap={};
   quotes.forEach(function(q){
@@ -1914,6 +1997,7 @@ document.addEventListener("change",function(e){
   if(t.id==="btStrategy"){state.backtest.strategy=t.value;state.backtest.result=null;render();return;}
   if(t.id==="btRange"){state.backtest.range=+t.value;state.backtest.result=null;render();return;}
   if(t.id==="btCost"){state.backtest.costBps=+t.value;state.backtest.result=null;render();return;}
+  if(t.id==="btExec"){state.backtest.exec=t.value;state.backtest.result=null;render();return;}
 });
 document.addEventListener("input",function(e){
   var t=e.target;
