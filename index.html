@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
-<link rel="icon" href="data:," />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Cpolyline points='10,44 24,30 34,36 54,16' fill='none' stroke='%23f6465d' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
 <title>高翔期货看盘 · 买卖点评分</title>
 <meta name="description" content="高翔期货看盘：63个主力连续合约，当日/一周/一月/半年/一年买卖点评分，站稳100分，失效0分。">
 <style>
@@ -17,7 +17,7 @@
   html,body{margin:0;padding:0}
   body{
     background:var(--bg); color:var(--text);
-    font-family:system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-family:system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI Symbol","Apple Symbols","Noto Sans Symbols 2","Noto Sans Symbols",sans-serif;
     font-size:14px; line-height:1.5;
     padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
   }
@@ -90,6 +90,16 @@
   .tag.sell{background:rgba(46,189,133,.16);color:var(--down)}
   .tag.watch{background:rgba(59,130,246,.16);color:var(--accent)}
   canvas.chart{width:100%;display:block;background:var(--surface2);border-radius:8px}
+  .hscroll{overflow-x:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:thin}
+  #klineCanvas{touch-action:pan-y;cursor:crosshair}
+  #klineCanvas:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (max-width:640px){
+    .hscroll{scrollbar-width:auto}
+    .hscroll::-webkit-scrollbar{height:6px}
+    .hscroll::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+  }
+  .hscroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .lg{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin:0 3px 2px 8px}
   textarea{width:100%;min-height:140px;background:var(--surface2);border:1px solid var(--border);
     border-radius:8px;padding:10px;resize:vertical}
   .empty{padding:24px 0;text-align:center;color:var(--dim);font-size:14px}
@@ -128,14 +138,14 @@
       <span class="num dim" style="font-size:12px" id="dataStamp">加载行情中…</span>
       <span class="dim" style="font-size:12px">每20秒自动刷新</span>
       <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn primary" id="downloadBtn">⬇ 下载 index.html</button>
-        <button type="button" class="btn" id="refreshBtn">↻ 刷新</button>
+        <button type="button" class="btn primary" id="downloadBtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg> 下载 index.html</button>
+        <button type="button" class="btn" id="refreshBtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg> <span id="refreshLabel">刷新</span></button>
       </span>
     </header>
     <nav class="mtabs" aria-label="功能导航" id="mtabs"></nav>
     <div id="notice"></div>
     <div id="app"><p class="empty">正在拉取期货行情…</p></div>
-    <footer>行情为东方财富延迟行情与新浪期货主力连续合约公开数据，实时源连不上时自动显示最近交易日收盘价，可能有延迟；涨跌以昨结算价为基准。策略、信号、买卖点评分与回测均为技术指标计算结果，不构成投资建议。期货交易风险高，请独立判断。</footer>
+    <footer>行情为东方财富延迟行情与新浪期货主力连续合约公开数据，实时源连不上时自动显示最近交易日收盘价，可能有延迟；涨跌以昨结算价为基准。策略、信号、买卖点评分与回测均为技术指标计算结果，不构成投资建议。期货交易风险高，请独立判断。版本 v2026.12.22（每日20:00大版本；页脚版本号与当日日期一致即为最新版，不一致请强制刷新清缓存）。</footer>
   </main>
 </div>
 <script>
@@ -221,7 +231,7 @@ var state = {
   table:{category:"全部", search:"", sort:"default"},
   watchTable:{category:"自选", search:"", sort:"default"},
   strategyId:"trend-long", factorKey:"mom20", signalSide:"全部",
-  detailPeriod:"day", detailBars:null, detailLoading:false,
+  detailPeriod:"day", detailBars:null, detailLoading:false, detailHover:null,
   backtest:{symbol:"RB", strategy:"ma-cross", range:250, costBps:3, exec:"next-open", result:null, loading:false},
   scoreHorizon:"month"
 };
@@ -269,6 +279,11 @@ function sessionLabel(ts){
   if(mins<2*60+30&&day>=2&&day<=6) return "夜盘时段";
   if(day===0||day===6) return "周末休市";
   if(mins>=21*60) return "夜盘时段";
+  /* 商品期货10:15-10:30盘中小休、11:30-13:30午间休市；金融期货午间13:00复盘。
+     小休/午间不以日盘/夜盘开头，inTradingSession为false，模拟按钮与行情行自动标非实时。 */
+  if(mins>=10*60+15&&mins<10*60+30) return "盘中小休·商品10:30复盘";
+  if(mins>=11*60+30&&mins<13*60) return "午间休市·金融13:00/商品13:30复盘";
+  if(mins>=13*60&&mins<13*60+30) return "午间休市·金融已复盘，商品13:30复盘";
   if(mins>=9*60&&mins<15*60) return "日盘时段";
   if(mins>=15*60&&mins<15*60+15) return "日盘尾盘·仅金融期货至15:15";
   return "休市时段";
@@ -276,6 +291,53 @@ function sessionLabel(ts){
 function inTradingSession(ts){
   var l=sessionLabel(ts);
   return l.indexOf("日盘")===0||l.indexOf("夜盘")===0;
+}
+/* 盘中小休/午间复盘倒计时（纯函数）：只报距下一复盘的约数分钟，不预测行情；
+   其余时段返回空串。金融13:00、商品13:30分开写，避免误以为全市场同时复盘。 */
+function reopenHint(ts){
+  var cst=cstDate(ts), day=cst.getDay();
+  var sec=cst.getHours()*3600+cst.getMinutes()*60+cst.getSeconds();
+  function minsTo(h,m){ return Math.ceil((h*3600+m*60-sec)/60); }
+  function dur(n){ return n<60 ? "约"+n+"分钟后" :
+    "约"+Math.floor(n/60)+"小时"+(n%60?n%60+"分钟":"")+"后"; }
+  /* 周六凌晨仍是周五夜盘，不报下一时段；周六白天/周日报周一日盘 */
+  if(day===6&&sec<2*3600+30*60) return "";
+  if(day===0||day===6) return "下一日盘周一9:00开盘（节假日以交易所公告为准）";
+  if(sec>=10*3600+15*60&&sec<10*3600+30*60)
+    return "商品约"+minsTo(10,30)+"分钟后复盘（10:30）";
+  if(sec>=11*3600+30*60&&sec<13*3600)
+    return "金融约"+minsTo(13,0)+"分钟后复盘（13:00），商品13:30复盘";
+  if(sec>=13*3600&&sec<13*3600+30*60)
+    return "商品约"+minsTo(13,30)+"分钟后复盘（13:30）";
+  /* 盘后/盘前下一时段：夜盘只有部分商品品种、节假日前夜可能无夜盘，必须带口径 */
+  if(sec>=15*3600+15*60&&sec<21*3600)
+    return "夜盘"+dur(minsTo(21,0))+"开盘（21:00，部分商品品种，金融期货无夜盘；节假日前夜可能无夜盘）";
+  /* 周一凌晨无夜盘（周日晚不开），sec<2:30也要报日盘；夜盘进行中不报 */
+  if(sec<9*3600&&!inTradingSession(ts))
+    return "日盘"+dur(minsTo(9,0))+"开盘（9:00）";
+  return "";
+}
+/* 尾盘/夜盘口径标注：15:00后商品已收盘价冻结、夜盘金融期货不开，
+   不标注会被误读成行情卡死。纯函数，只标注不改价。 */
+function sessionScopeNote(ts){
+  var l=sessionLabel(ts);
+  if(l.indexOf("日盘尾盘")===0)
+    return "商品已收盘（15:00），仅金融期货交易至15:15，商品价为收盘价不再变动";
+  if(l.indexOf("夜盘")===0)
+    return "夜盘仅部分商品品种，金融期货无夜盘；各品种23:00/01:00/02:30收盘不一，已收盘品种价不再变动";
+  return "";
+}
+/* 全市场休市（盘后/盘前/周末）：盘中小休与午间金融期货仍在交易，不算全休市。
+   休市时价格冻结、刷新只是重复拉取收盘价，称呼与提醒口径必须跟着变。纯函数。 */
+function marketClosedFull(ts){
+  var l=sessionLabel(ts);
+  return l.indexOf("休市时段")===0||l.indexOf("周末休市")===0;
+}
+/* 价格称呼：收盘价兜底叫收盘价、全休市叫休市价、交易中叫现价（详情页传最新价）。纯函数。 */
+function priceLabel(isFallback, ts, liveWord){
+  if(isFallback) return "收盘价";
+  if(marketClosedFull(ts)) return "休市价";
+  return liveWord||"现价";
 }
 function todayCst(){
   var cst=cstDate();
@@ -845,7 +907,7 @@ function renderQuotesTable(tbl, favoritesOnly, compact){
   if(!rows.length)
     return section(favoritesOnly?"自选合约":"主力合约行情","",
       head+'<p class="empty">'+(tbl.category==="自选"?"暂无自选，在行情表点 ☆ 添加":"没有符合条件的品种")+'</p>');
-  var table='<div style="overflow-x:auto"><table><thead><tr>'+
+  var table='<div class="hscroll" tabindex="0" role="region" aria-label="行情表，可横向滚动"><table><thead><tr>'+
     '<th class="l"><span class="dim">自选</span></th><th class="l">品种</th><th>最新价</th><th>涨跌</th><th>涨跌幅</th>'+
     '<th class="hide-m">今开</th><th class="hide-m">最高</th><th class="hide-m">最低</th><th class="hide-m">昨结算</th>'+
     '<th>成交量</th><th>持仓量</th></tr></thead><tbody>'+
@@ -907,7 +969,7 @@ function renderSignals(){
     return '<button type="button" data-signal-side="'+s+'"'+(state.signalSide===s?' class="active"':'')+'>'+
       (s==="全部"?"全部":s+"头信号")+'</button>';
   }).join("")+'</div>'+
-  (rows.length?'<div style="overflow-x:auto"><table><thead><tr><th class="l">品种</th><th class="l">信号</th>'+
+  (rows.length?'<div class="hscroll" tabindex="0" role="region" aria-label="信号表，可横向滚动"><table><thead><tr><th class="l">品种</th><th class="l">信号</th>'+
     '<th>方向</th><th>最新价</th><th>涨跌幅</th><th class="hide-m">RSI</th><th class="hide-m">20日动量</th></tr></thead><tbody>'+
     rows.map(function(s){
       var q=state.quoteMap[s.ind.symbol]; if(!q)return "";
@@ -1204,7 +1266,7 @@ function renderScore(){
       return '<button type="button" data-score-horizon="'+k+'"'+
         (state.scoreHorizon===k?' class="active"':'')+'>'+labels[k]+'</button>';
     }).join("")+'</div>'+
-    '<div style="overflow-x:auto"><table><thead><tr><th class="l">品种</th><th>最新价</th>'+
+    '<div class="hscroll" tabindex="0" role="region" aria-label="评分页，可横向滚动"><table><thead><tr><th class="l">品种</th><th>最新价</th>'+
     HORIZON_KEYS.map(function(k){var maMap={day:"MA5",week:"MA10",month:"MA20",half:"MA60",year:"MA120"};return '<th>'+labels[k]+'<br><span class="dim" style="font-size:11px">'+maMap[k]+'</span></th>';}).join("")+
     '</tr></thead><tbody>'+
     rows.map(function(ind,idx){
@@ -1292,7 +1354,7 @@ function renderDetail(){
     '" aria-label="'+(q.favorite?"取消自选":"加入自选")+esc(q.name)+'">'+(q.favorite?"★":"☆")+'</button>'+
     '<span class="dim">'+esc(q.category)+" · "+esc(q.exchange)+" · 主力连续</span></div>";
   var stats='<div class="grid g4">'+
-    stat(q.fallback?"收盘价（非实时）":"最新价",fmtPrice(q.last,q.decimals),fmtSigned(q.change,q.decimals)+" · "+fmtPct(q.changePct),dirCls(q.change))+
+    stat(q.fallback?"收盘价（非实时）":(marketClosedFull()?"休市价（非实时）":"最新价"),fmtPrice(q.last,q.decimals),fmtSigned(q.change,q.decimals)+" · "+fmtPct(q.changePct),dirCls(q.change))+
     stat("今开 / 最高 / 最低",
       fmtPrice(q.open,q.decimals)+" / "+fmtPrice(q.high,q.decimals)+" / "+fmtPrice(q.low,q.decimals),
       "昨结算 "+fmtPrice(q.prevSettle,q.decimals))+
@@ -1306,9 +1368,13 @@ function renderDetail(){
   }).join("")+'</div>';
   var chartBody=state.detailLoading?'<p class="empty">K线加载中…</p>'
     :(state.detailBars&&state.detailBars.length
-      ?'<canvas class="chart" id="klineCanvas" height="340" aria-label="K线图"></canvas>'+
-       '<p class="dim" style="font-size:12px;margin:6px 0 0">蜡烛图 + MA5/MA10/MA20 + 成交量 · 最近 '+
-       Math.min(120,state.detailBars.length)+' 根</p>'
+      ?'<canvas class="chart" id="klineCanvas" height="340" tabindex="0" role="img" aria-label="'+esc(klineSummary(q))+'。点按、横滑或用左右方向键可查看单根K线开高低收，只读查看不下单"></canvas>'+
+       '<p class="dim" style="font-size:12px;margin:6px 0 0">蜡烛图（红涨绿跌）'+
+       '<span class="lg" style="background:#f5b301"></span>MA5'+
+       '<span class="lg" style="background:#3b82f6"></span>MA10'+
+       '<span class="lg" style="background:#b388ff"></span>MA20'+
+       ' · 下方柱为成交量 · 最近 '+Math.min(120,state.detailBars.length)+' 根</p>'+
+       '<p class="dim num" id="klineInfo" style="font-size:12px;margin:4px 0 0">'+esc(klineInfoText(q))+'</p>'
       :'<p class="empty">K线数据暂不可用</p>');
   var indHtml="";
   if(state.detailBars&&state.detailBars.length>=30){
@@ -1391,6 +1457,15 @@ function drawKline(){
     });
     ctx.stroke();ctx.lineWidth=1;
   });
+  var hover=state.detailHover;
+  if(hover!==null&&hover!==undefined&&bars[hover]){
+    var hx=padL+step*hover+step/2;
+    ctx.strokeStyle="rgba(230,235,245,.55)";ctx.setLineDash([4,3]);
+    ctx.beginPath();ctx.moveTo(hx,padT);ctx.lineTo(hx,padT+priceH+8+volH);ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle="#e6ebf5";
+    ctx.beginPath();ctx.arc(hx,y(bars[hover].c),3,0,Math.PI*2);ctx.fill();
+  }
   ctx.fillStyle="#8a93a6";
   var first=bars[0], lastBar=bars[bars.length-1];
   if(first)ctx.fillText(first.d.slice(0,10),padL,height-6);
@@ -1401,7 +1476,7 @@ function drawKline(){
 }
 function loadDetailBars(){
   var symbol=state.selected, period=state.detailPeriod;
-  state.detailLoading=true; state.detailBars=null;
+  state.detailLoading=true; state.detailBars=null; state.detailHover=null;
   render();
   var p=period==="day"?dailyBars(symbol):sinaKline(symbol,period);
   p.then(function(bars){
@@ -1445,8 +1520,8 @@ function renderBacktest(){
       stat("平均每笔",r.avgReturnPct===null?"—":fmtPct(r.avgReturnPct),"扣双边成本后",dirCls(r.avgReturnPct))+
       stat("盈亏比",r.profitFactor===null?"—":r.profitFactor.toFixed(2),r.trades?(r.profitFactor===null?"无亏损笔":"总盈利÷总亏损"):"无交易")+
       stat("品种",esc(q.name)+" "+bt.symbol,r.startDate+" 至 "+r.endDate)+'</div>'+
-      '<canvas class="chart" id="equityCanvas" height="220" style="margin-top:12px" aria-label="净值曲线"></canvas>'+
-      (r.tradeList.length?'<div style="overflow-x:auto;margin-top:12px"><table><thead><tr>'+
+      '<canvas class="chart" id="equityCanvas" height="220" style="margin-top:12px" role="img" aria-label="'+esc(equitySummary(r))+'"></canvas>'+
+      (r.tradeList.length?'<div class="hscroll" tabindex="0" role="region" aria-label="回测交易表，可横向滚动" style="margin-top:12px"><table><thead><tr>'+
         '<th class="l">开仓</th><th class="l">平仓</th><th>方向</th><th>开仓价</th><th>平仓价</th><th>收益</th></tr></thead><tbody>'+
         r.tradeList.map(function(t){
           return '<tr><td class="l num">'+t.openDate+'</td><td class="l num">'+t.closeDate+'</td>'+
@@ -1510,6 +1585,9 @@ function runBacktestUI(){
 /* ---------- 监控中心（价格提醒） ---------- */
 function checkAlerts(){
   if(state.quotes.length&&state.quotes[0].fallback&&(state.quotes[0].fallbackDate||"")<todayCst()) return;
+  /* 全休市价格冻结，此时触发只会把触发时间记成休市时刻；开盘后按实时价再检查。
+     盘中小休/午间金融仍在交易，不暂停。 */
+  if(marketClosedFull()) return;
   var changed=false;
   store.alerts.forEach(function(a){
     if(a.triggeredAt)return;
@@ -1532,13 +1610,16 @@ function renderAlerts(){
       '<span class="nm">'+esc(meta?meta.name:a.symbol)+'</span> <span class="dim num">'+a.symbol+'</span>'+
       '<div class="note">'+(a.condition==="above"?"涨到 ≥ ":"跌到 ≤ ")+
       fmtPrice(a.price,meta?meta.decimals:2)+
-      (q?" · 现价 "+fmtPrice(q.last,q.decimals):"")+
+      (q?" · "+priceLabel(q.fallback)+" "+fmtPrice(q.last,q.decimals):"")+
       (a.triggeredAt?' · <span class="up">已触发 '+fmtCstDateTime(a.triggeredAt)+'</span>':" · 监控中")+
       '</div></span>'+
       '<button type="button" class="del" data-del-alert="'+a.id+'" aria-label="删除提醒">✕</button></div>';
   }).join(""):'<p class="empty">暂无提醒，添加一个价格提醒开始监控</p>';
   var fbAlert = state.quotes.length&&state.quotes[0].fallback&&(state.quotes[0].fallbackDate||"")<todayCst();
-  return section("监控中心 · 价格提醒",(fbAlert?"当前为旧收盘价，提醒暂停触发，等实时恢复 · ":"行情刷新时自动检查 · ")+"存本浏览器",form+list);
+  var closedAlert = !fbAlert && marketClosedFull();
+  return section("监控中心 · 价格提醒",(fbAlert?"当前为旧收盘价，提醒暂停触发，等实时恢复 · "
+    :closedAlert?"休市时段提醒暂停触发，开盘后按实时价检查（列表价格为休市价，可先自查是否已到提醒价） · "
+    :"行情刷新时自动检查 · ")+"存本浏览器",form+list);
 }
 
 /* ---------- 持仓提醒 ---------- */
@@ -1548,24 +1629,30 @@ function renderPositions(){
     '<input type="number" min="1" step="1" id="posLots" aria-label="持仓手数" placeholder="手数" style="width:90px" required>'+
     '<input type="number" step="any" min="0" id="posPrice" aria-label="开仓价" placeholder="开仓价" style="width:120px" required>'+
     '<button type="submit" class="btn primary">记录持仓</button></form>';
-  var totalPnl=0;
+  var totalPnl=0, totalNotional=0, concItems=[];
   var list=store.positions.length?store.positions.map(function(p){
     var q=state.quoteMap[p.symbol], meta=BY_SYMBOL[p.symbol];
     var pnl=q?(q.last-p.openPrice)*(p.direction==="long"?1:-1)*p.lots*(meta?meta.multiplier:1):null;
     if(pnl!==null)totalPnl+=pnl;
+    totalNotional+=(q?q.last:p.openPrice)*p.lots*(meta?meta.multiplier:1);
+    concItems.push({symbol:p.symbol,name:meta?meta.name:p.symbol,
+      margin:(q?q.last:p.openPrice)*p.lots*(meta?meta.multiplier:1)*MARGIN_RATE});
     return '<div class="contract-chip" style="cursor:default"><span>'+
       '<span class="nm">'+esc(meta?meta.name:p.symbol)+'</span> '+sideTag(p.direction==="long"?"多":"空")+
       ' <span class="dim num">'+p.lots+'手</span>'+
       '<div class="note">开仓 '+fmtPrice(p.openPrice,meta?meta.decimals:2)+
-      (q?" · 现价 "+fmtPrice(q.last,q.decimals):"")+'</div></span>'+
+      (q?" · "+priceLabel(q.fallback)+" "+fmtPrice(q.last,q.decimals):"")+'</div></span>'+
       '<span style="display:flex;align-items:center;gap:4px">'+
       '<span class="num '+dirCls(pnl)+'">'+(pnl===null?"—":fmtSigned(pnl,0)+"元")+'</span>'+
       '<button type="button" class="del" data-del-pos="'+p.id+'" aria-label="删除持仓">✕</button></span></div>';
-  }).join(""):'<p class="empty">暂无持仓记录。录入你的真实持仓后，这里按最新价实时算浮动盈亏。</p>';
+  }).join(""):'<p class="empty">暂无持仓记录。录入你的真实持仓后，这里按行情价算浮动盈亏（休市时为休市价）。</p>';
+  var posConc=topConcentration(concItems);
   var head=store.positions.length
     ?'<div class="grid g2" style="margin-bottom:12px">'+
-      stat("浮动盈亏合计",fmtSigned(totalPnl,0)+" 元","按最新价 · 未计手续费",dirCls(totalPnl))+
-      stat("持仓笔数",store.positions.length,"")+'</div>':"";
+      stat("浮动盈亏合计",fmtSigned(totalPnl,0)+" 元","按"+priceLabel(state.quotes.length&&state.quotes[0].fallback)+" · 未计手续费",dirCls(totalPnl))+
+      stat("持仓笔数",store.positions.length,"名义价值合计约 "+fmtMoney(totalNotional)+
+        " 元 · 按12%估算保证金约 "+fmtMoney(totalNotional*MARGIN_RATE)+" 元（各品种实际保证金不同，仅估算）"+
+        (posConc?" · 最大单品种 "+posConc.name+" 占估算保证金 "+posConc.pct.toFixed(1)+"%（"+concentrationLabel(posConc.pct)+"）":""))+'</div>':"";
   return section("持仓提醒 · 我的持仓","存本浏览器",form+head+list);
 }
 
@@ -1608,15 +1695,66 @@ function paperSubmitLabel(){
   if(!inTradingSession()) return "按最新价成交（休市·非实时）";
   return "按最新价成交";
 }
+/* 仓位席：每手风险口径（纯函数）。名义价值=价×乘数；保证金按模拟统一12%；
+   波动1%盈亏=名义价值×1%，与方向无关只报幅度；权益<=0或坏输入返回null不硬算。 */
+function lotRisk(price,mult,equity){
+  if(!(price>0)||!(mult>0)||!(equity>0)) return null;
+  var notional=price*mult, margin=notional*MARGIN_RATE, swing1=notional*0.01;
+  return {notional:notional,margin:margin,marginPct:margin/equity*100,
+    swing1:swing1,swing1Pct:swing1/equity*100};
+}
+/* 仓位席续项：单品种集中度。按品种聚合保证金，报最大单品种占总保证金比例；
+   空/坏输入/总保证金<=0返回null不硬算。只标口径不荐仓位。 */
+function topConcentration(items){
+  if(!items||!items.length) return null;
+  var by={}, total=0;
+  items.forEach(function(it){
+    if(!it||!it.symbol||!(it.margin>0)) return;
+    if(!by[it.symbol]) by[it.symbol]={symbol:it.symbol,name:it.name||it.symbol,margin:0};
+    by[it.symbol].margin+=it.margin; total+=it.margin;
+  });
+  if(!(total>0)) return null;
+  var top=null;
+  Object.keys(by).forEach(function(k){ if(!top||by[k].margin>top.margin) top=by[k]; });
+  return {symbol:top.symbol,name:top.name,margin:top.margin,pct:top.margin/total*100};
+}
+function concentrationLabel(pct){
+  if(pct===null||pct===undefined||!isFinite(pct)) return "";
+  if(pct>=60) return "集中度很高";
+  if(pct>=40) return "集中度偏高";
+  return "分散度尚可";
+}
+function marginUseLabel(ratePct){
+  if(ratePct===null||ratePct===undefined||!isFinite(ratePct)) return "";
+  if(ratePct<30) return "轻仓";
+  if(ratePct<60) return "中等仓位";
+  return "重仓，注意回撤";
+}
+/* 仓位席续项：占用率与单品种集中度双高合并提醒（纯函数）。
+   口径与既有分级对齐：占用率>=60为重仓、集中度>=40偏高/>=60很高；
+   任一不高或坏输入返回空串，只标风险不荐仓位、不改成交与保证金口径。 */
+function combinedRiskNote(usePct,concPct){
+  if(usePct===null||usePct===undefined||!isFinite(usePct)) return "";
+  if(concPct===null||concPct===undefined||!isFinite(concPct)) return "";
+  if(usePct>=60&&concPct>=60)
+    return "⚠ 占用率与单品种集中度双高（重仓+集中度很高），一次反向波动回撤放大，先盯最大单品种";
+  if(usePct>=60&&concPct>=40)
+    return "⚠ 占用率已是重仓且单品种集中度偏高，注意回撤";
+  return "";
+}
 function paperRuleText(symbol){
   var meta=BY_SYMBOL[symbol], q=state.quoteMap[symbol];
   if(!meta) return "";
   var txt=meta.name+" "+meta.symbol+" · "+meta.exchange+" · 合约乘数 "+meta.multiplier+
     " · 模拟保证金 12%";
-  if(q) txt+=" · 现价 "+fmtPrice(q.last,q.decimals)+
+  if(q){ var lr=lotRisk(q.last,meta.multiplier,store.paper.balance+paperFloatPnl());
+    txt+=" · "+priceLabel(q.fallback)+" "+fmtPrice(q.last,q.decimals)+
+    " · 每手名义价值约 "+fmtMoney(q.last*meta.multiplier)+" 元"+
     " · 每手保证金约 "+fmtMoney(q.last*meta.multiplier*MARGIN_RATE)+" 元"+
+    (lr?"（占模拟权益 "+lr.marginPct.toFixed(2)+"%）· 价格波动1%每手约 ±"+fmtMoney(lr.swing1)+
+      " 元（占权益 "+lr.swing1Pct.toFixed(2)+"%）":"")+
     (q.prevSettle?" · 昨结算 "+fmtPrice(q.prevSettle,q.decimals):"")+
-    (q.changePct!==null&&q.changePct!==undefined?" · 今日 "+fmtPct(q.changePct):"");
+    (q.changePct!==null&&q.changePct!==undefined?" · 今日 "+fmtPct(q.changePct):""); }
   txt+=" · 主力连续合约含换月跳空，涨跌停与最小变动价位以交易所当日公布为准";
   return txt;
 }
@@ -1641,12 +1779,12 @@ function renderPaper(){
       '<span class="nm">'+esc(meta?meta.name:p.symbol)+'</span> '+sideTag(p.direction==="long"?"多":"空")+
       ' <span class="dim num">'+p.lots+'手</span>'+
       '<div class="note">均价 '+fmtPrice(p.avgPrice,meta?meta.decimals:2)+
-      (q?" · 现价 "+fmtPrice(q.last,q.decimals):"")+'</div></span>'+
+      (q?" · "+priceLabel(q.fallback)+" "+fmtPrice(q.last,q.decimals):"")+'</div></span>'+
       '<span class="num '+dirCls(pnl)+'">'+(pnl===null?"—":fmtSigned(pnl,0)+"元")+'</span></button>';
   }).join(""):'<p class="empty">暂无模拟持仓</p>';
   var trades=paper.trades.slice(0,20);
   var tradeHtml=trades.length?'<h3 style="margin:16px 0 8px;font-size:14px">成交记录</h3>'+
-    '<div style="overflow-x:auto"><table><thead><tr><th class="l">时间</th><th class="l">品种</th>'+
+    '<div class="hscroll" tabindex="0" role="region" aria-label="模拟成交表，可横向滚动"><table><thead><tr><th class="l">时间</th><th class="l">品种</th>'+
     '<th>动作</th><th>方向</th><th>手数</th><th>价格</th><th>盈亏</th></tr></thead><tbody>'+
     trades.map(function(t){
       var meta=BY_SYMBOL[t.symbol];
@@ -1657,9 +1795,17 @@ function renderPaper(){
         '<td class="num">'+fmtPrice(t.price,meta?meta.decimals:2)+'</td>'+
         '<td class="num '+dirCls(t.pnl)+'">'+(t.action==="close"?fmtSigned(t.pnl,0):"—")+'</td></tr>';
     }).join("")+'</tbody></table></div>':"";
+  var paperConc=topConcentration(paper.positions.map(function(p){
+    var meta=BY_SYMBOL[p.symbol];
+    return {symbol:p.symbol,name:meta?meta.name:p.symbol,
+      margin:p.lots*p.avgPrice*(meta?meta.multiplier:1)*MARGIN_RATE};
+  }));
   var body='<div class="grid g4">'+
     stat("模拟权益",fmtMoney(equity)+" 元","初始 50,000,000 元",dirCls(equity-PAPER_INIT))+
-    stat("可用资金",fmtMoney(paper.balance-used)+" 元","保证金占用 "+fmtMoney(used)+" 元（12%）")+
+    stat("可用资金",fmtMoney(paper.balance-used)+" 元","保证金占用 "+fmtMoney(used)+" 元（12%）"+
+      (equity>0?" · 占用率 "+(used/equity*100).toFixed(1)+"%（"+marginUseLabel(used/equity*100)+"）":"")+
+      (paperConc?" · 最大单品种 "+paperConc.name+" 占保证金 "+paperConc.pct.toFixed(1)+"%（"+concentrationLabel(paperConc.pct)+"）":"")+
+      (equity>0&&paperConc&&combinedRiskNote(used/equity*100,paperConc.pct)?" · "+combinedRiskNote(used/equity*100,paperConc.pct):""))+
     stat("浮动盈亏",fmtSigned(floatPnl,0)+" 元","",dirCls(floatPnl))+
     stat("累计盈亏",fmtSigned(equity-PAPER_INIT,0)+" 元","",dirCls(equity-PAPER_INIT))+
     '</div><div style="margin:14px 0">'+form+'</div>'+
@@ -1706,16 +1852,72 @@ function paperTrade(symbol,action,direction,lots,slipBps){
 }
 
 /* ---------- 导航与主渲染 ---------- */
+/* 横滑导航：当前标签不在可视区时应滚到的 scrollLeft；已可见或输入坏返回 null（不滚） */
+function tabScrollTarget(activeLeft,activeWidth,viewLeft,viewWidth){
+  var v=[activeLeft,activeWidth,viewLeft,viewWidth];
+  for(var i=0;i<v.length;i++) if(typeof v[i]!=="number"||!isFinite(v[i])) return null;
+  if(activeWidth<=0||viewWidth<=0) return null;
+  if(activeLeft<viewLeft) return activeLeft;
+  if(activeLeft+activeWidth>viewLeft+viewWidth) return activeLeft+activeWidth-viewWidth;
+  return null;
+}
+function klineSummary(q){
+  var bars=state.detailBars||[], last=bars[bars.length-1];
+  var period=state.detailPeriod==="day"?"日K":state.detailPeriod+"分钟K";
+  if(!last) return q.name+period+"线图，暂无数据";
+  return q.name+" "+q.symbol+" "+period+"线图，最近"+Math.min(120,bars.length)+"根，含MA5、MA10、MA20均线与成交量；最后一根 "+
+    String(last.d).slice(0,16)+" 开"+fmtPrice(last.o,q.decimals)+" 高"+fmtPrice(last.h,q.decimals)+
+    " 低"+fmtPrice(last.l,q.decimals)+" 收"+fmtPrice(last.c,q.decimals);
+}
+function klineIndexAt(x,padL,plotW,count){
+  var v=[x,padL,plotW,count];
+  for(var i=0;i<v.length;i++) if(typeof v[i]!=="number"||!isFinite(v[i])) return null;
+  if(plotW<=0||count<=0||x<padL||x>padL+plotW) return null;
+  return Math.min(count-1,Math.floor((x-padL)/plotW*count));
+}
+function klineBarText(bar,prevClose,decimals){
+  if(!bar) return "";
+  var pct=(prevClose&&isFinite(prevClose)&&prevClose!==0)?(bar.c-prevClose)/prevClose*100:null;
+  return String(bar.d).slice(0,16)+" 开"+fmtPrice(bar.o,decimals)+" 高"+fmtPrice(bar.h,decimals)+
+    " 低"+fmtPrice(bar.l,decimals)+" 收"+fmtPrice(bar.c,decimals)+
+    (pct===null?"":" 较前收"+fmtPct(pct))+" 量"+fmtWan(bar.v)+"手";
+}
+function klineInfoText(q){
+  var bars=(state.detailBars||[]).slice(-120), idx=state.detailHover;
+  if(idx===null||idx===undefined||!bars[idx])
+    return "点按或横滑K线、或聚焦后按左右方向键，查看单根开高低收（只读查看，不下单）";
+  var offset=(state.detailBars||[]).length-bars.length;
+  var prev=state.detailBars[offset+idx-1];
+  return klineBarText(bars[idx],prev?prev.c:null,q.decimals);
+}
+function equitySummary(r){
+  if(!r) return "回测净值曲线，暂无结果";
+  return "回测净值曲线，"+r.startDate+" 至 "+r.endDate+"，总收益"+fmtPct(r.totalReturnPct)+
+    "，最大回撤-"+r.maxDrawdownPct.toFixed(2)+"%，共"+r.trades+"笔交易，虚线为净值100基准";
+}
+var lastNavModule=null, lastRenderModule=null;
 function renderNav(){
   var html='<p class="brand">高翔期货看盘</p>'+MODULES.map(function(m){
     return '<button type="button" data-module="'+m[0]+'"'+
       (state.module===m[0]?' class="active" aria-current="page"':'')+'>'+m[1]+'</button>';
   }).join("")+'<p class="foot">数据源：东方财富延迟行情<br>新浪期货K线<br>主力连续合约</p>';
-  document.getElementById("sidenav").innerHTML=html;
-  document.getElementById("mtabs").innerHTML=MODULES.map(function(m){
+  var sn=document.getElementById("sidenav"), mt=document.getElementById("mtabs");
+  var prevTop=sn?sn.scrollTop:0, prevLeft=mt?mt.scrollLeft:0;
+  sn.innerHTML=html;
+  mt.innerHTML=MODULES.map(function(m){
     return '<button type="button" data-module="'+m[0]+'"'+
       (state.module===m[0]?' class="active" aria-current="page"':'')+'>'+m[1]+'</button>';
   }).join("");
+  /* 每20秒刷新重建导航，不许把用户横滑/纵滑的位置打回原点 */
+  sn.scrollTop=prevTop; mt.scrollLeft=prevLeft;
+  if(lastNavModule!==state.module){
+    lastNavModule=state.module;
+    var act=mt.querySelector("button.active");
+    if(act&&mt.clientWidth>0){
+      var target=tabScrollTarget(act.offsetLeft,act.offsetWidth,mt.scrollLeft,mt.clientWidth);
+      if(target!==null) mt.scrollLeft=target;
+    }
+  }
 }
 function quoteAgeSec(){
   return state.lastQuoteOkAt ? Math.max(0,Math.round((Date.now()-state.lastQuoteOkAt)/1000)) : null;
@@ -1752,7 +1954,7 @@ function renderNotice(){
   }
   if(state.recoveredAt && Date.now()-state.recoveredAt<5*60000 &&
      state.quotes.length && !state.quotes[0].fallback)
-    msgs.push("✅ 实时行情已恢复（北京时间 "+fmtCstTime(state.recoveredAt)+
+    msgs.push("实时行情已恢复（北京时间 "+fmtCstTime(state.recoveredAt)+
       "），当前为实时价；价格提醒与模拟下单已恢复，恢复瞬间触发的提醒按恢复时价格记。");
   if(state.quoteMissing.length && state.quotes.length)
     msgs.push("本轮行情未返回 "+state.quoteMissing.length+" 个品种："+
@@ -1770,9 +1972,15 @@ function renderStamp(){
   var t=state.fetchedAt?fmtCstTime(state.fetchedAt.getTime()):"";
   document.getElementById("dataStamp").textContent=state.quotes.length
     ?(state.quotes[0].fallback
-      ?("收盘价模式 · 日K日期 "+(state.quotes[0].fallbackDate||indDate||"")+" · 当前北京时间 "+fmtCstTime(Date.now()))
-      :((indDate?"日K日期 "+indDate+(inTradingSession()&&indDate<todayCst()?"（非今日）":"")+" · ":"")+"行情更新于北京时间 "+t+
-        (quoteStale() ? " · ⚠已过期 "+fmtAge(quoteAgeSec()) : "")))
+      ?("收盘价模式 · 日K日期 "+(state.quotes[0].fallbackDate||indDate||"")+" · 当前北京时间 "+fmtCstTime(Date.now())+
+        (reopenHint()?" · "+reopenHint():""))
+      :((indDate?"日K日期 "+indDate+(inTradingSession()&&indDate<todayCst()?"（非今日）":"")+" · ":"")+
+        (marketClosedFull()
+          ? "休市价（非实时）· 数据拉取于北京时间 "+t
+          : "行情更新于北京时间 "+t)+
+        (quoteStale() ? " · ⚠已过期 "+fmtAge(quoteAgeSec()) : "")+
+        (!inTradingSession() ? (marketClosedFull()?"":" · 休市价（非实时）")+(reopenHint()?" · "+reopenHint():"")
+          : (sessionScopeNote()?" · "+sessionScopeNote():""))))
     :"加载行情中…";
 }
 function render(){
@@ -1808,7 +2016,17 @@ function render(){
     case "score": html=renderScore(); break;
     default: html=renderBoard();
   }
+  var prevScrolls=[];
+  if(lastRenderModule===state.module){
+    var olds=app.querySelectorAll(".hscroll");
+    for(var i=0;i<olds.length;i++) prevScrolls.push(olds[i].scrollLeft);
+  }
+  lastRenderModule=state.module;
   app.innerHTML=html;
+  if(prevScrolls.length){
+    var news=app.querySelectorAll(".hscroll");
+    for(var j=0;j<news.length&&j<prevScrolls.length;j++) news[j].scrollLeft=prevScrolls[j];
+  }
   if(state.module==="detail")drawKline();
   if(state.module==="backtest")drawEquity();
 }
@@ -1859,7 +2077,8 @@ function refreshQuotes(manual){
   if(state.quoteInFlight) return Promise.resolve(false);
   state.quoteInFlight=true;
   var btn=document.getElementById("refreshBtn");
-  if(manual){btn.disabled=true;btn.textContent="刷新中…";}
+  var lbl=document.getElementById("refreshLabel");
+  if(manual){btn.disabled=true;if(lbl)lbl.textContent="刷新中…";}
   return fetchQuotes().then(function(quotes){
     applyQuotes(quotes);
     scheduleRefresh(20000);
@@ -1877,7 +2096,7 @@ function refreshQuotes(manual){
     return false;
   }).then(function(ok){
     state.quoteInFlight=false;
-    btn.disabled=false;btn.textContent="↻ 刷新";
+    btn.disabled=false;if(lbl)lbl.textContent="刷新";
     return ok;
   });
 }
@@ -2050,8 +2269,49 @@ document.addEventListener("submit",function(e){
     }
   }
 });
+function klinePick(idx){
+  var bars=(state.detailBars||[]).slice(-120);
+  if(!bars.length||idx===null||idx===undefined) return;
+  idx=Math.max(0,Math.min(bars.length-1,idx));
+  if(state.detailHover===idx) return;
+  state.detailHover=idx;
+  drawKline();
+  var q=state.quoteMap[state.selected]||state.quotes[0];
+  var info=document.getElementById("klineInfo");
+  if(info&&q) info.textContent=klineInfoText(q);
+}
+document.addEventListener("pointermove",function(e){
+  if(e.target.id!=="klineCanvas") return;
+  var rect=e.target.getBoundingClientRect();
+  var count=Math.min(120,(state.detailBars||[]).length);
+  klinePick(klineIndexAt(e.clientX-rect.left,8,rect.width-8-64,count));
+});
+document.addEventListener("pointerdown",function(e){
+  if(e.target.id!=="klineCanvas") return;
+  var rect=e.target.getBoundingClientRect();
+  var count=Math.min(120,(state.detailBars||[]).length);
+  klinePick(klineIndexAt(e.clientX-rect.left,8,rect.width-8-64,count));
+});
+document.addEventListener("keydown",function(e){
+  if(e.target.id!=="klineCanvas") return;
+  var count=Math.min(120,(state.detailBars||[]).length);
+  if(!count) return;
+  var cur=(state.detailHover===null||state.detailHover===undefined)?count-1:state.detailHover;
+  if(e.key==="ArrowLeft"){e.preventDefault();klinePick(cur-1);}
+  else if(e.key==="ArrowRight"){e.preventDefault();klinePick(cur+1);}
+  else if(e.key==="Home"){e.preventDefault();klinePick(0);}
+  else if(e.key==="End"){e.preventDefault();klinePick(count-1);}
+});
 document.getElementById("refreshBtn").addEventListener("click",function(){refreshQuotes(true);});
 document.getElementById("downloadBtn").addEventListener("click",downloadSelf);
+/* 切回页面或网络恢复时若行情已旧于20秒立刻刷新，不等下一轮定时器 */
+function refreshIfStale(){
+  if(!state.lastQuoteOkAt||Date.now()-state.lastQuoteOkAt>20000)refreshQuotes(false);
+}
+document.addEventListener("visibilitychange",function(){
+  if(document.visibilityState==="visible")refreshIfStale();
+});
+window.addEventListener("online",refreshIfStale);
 window.addEventListener("resize",function(){
   if(state.module==="detail")drawKline();
   if(state.module==="backtest")drawEquity();
